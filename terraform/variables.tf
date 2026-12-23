@@ -3,6 +3,11 @@ variable "aws_region" {
 }
 
 variable "docker_image" {
-  description = "Docker Hub image to deploy"
+  description = "Your Docker Hub image"
+  type        = string
+}
+
+variable "my_ip_cidr" {
+  description = "Your browser public IP in CIDR format (e.g., 1.2.3.4/32) for Grafana access"
   type        = string
 }

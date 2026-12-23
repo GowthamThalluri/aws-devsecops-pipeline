@@ -34,7 +34,7 @@ resource "aws_route_table_association" "public_assoc" {
   route_table_id = aws_route_table.public_rt.id
 }
 
-# 2. Security Group (API on 5000, Grafana on 3000)
+# 2. Security Group (API open on 5000, Grafana restricted to your IP on 3000)
 resource "aws_security_group" "app_sg" {
   name   = "devsecops-sg"
   vpc_id = aws_vpc.main.id
@@ -50,7 +50,7 @@ resource "aws_security_group" "app_sg" {
     from_port   = 3000
     to_port     = 3000
     protocol    = "tcp"
-    cidr_blocks = ["0.0.0.0/0"]
+    cidr_blocks = [var.my_ip_cidr]
   }
 
   egress {
@@ -64,14 +64,14 @@ resource "aws_security_group" "app_sg" {
 # 3. Latest Ubuntu 22.04 AMI
 data "aws_ami" "ubuntu" {
   most_recent = true
-  owners      = ["099720109477"] # Canonical
+  owners      = ["099720109477"]
   filter {
     name   = "name"
     values = ["ubuntu/images/hvm-ssd/ubuntu-jammy-22.04-amd64-server-*"]
   }
 }
 
-# 4. EC2 Server + Auto-Start App & Grafana
+# 4. EC2 Server + Flask API + Prometheus Scraper + Grafana Dashboard
 resource "aws_instance" "app_server" {
   ami                    = data.aws_ami.ubuntu.id
   instance_type          = "t3.small"
@@ -84,8 +84,20 @@ resource "aws_instance" "app_server" {
               apt-get install -y docker.io
               systemctl start docker
 
-              docker run -d --name api -p 5000:5000 ${var.docker_image}
-              docker run -d --name grafana -p 3000:3000 grafana/grafana-oss
+              docker network create monitoring
+
+              cat <<PROM > /opt/prometheus.yml
+              global:
+                scrape_interval: 5s
+              scrape_configs:
+                - job_name: 'flask-api'
+                  static_configs:
+                    - targets: ['api:5000']
+              PROM
+
+              docker run -d --name api --network monitoring -p 5000:5000 ${var.docker_image}
+              docker run -d --name prometheus --network monitoring -p 9090:9090 -v /opt/prometheus.yml:/etc/prometheus/prometheus.yml prom/prometheus
+              docker run -d --name grafana --network monitoring -p 3000:3000 grafana/grafana-oss
               EOF
 
   tags = { Name = "devsecops-app-server" }

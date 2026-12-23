@@ -3,16 +3,17 @@ name: DevSecOps CI/CD Pipeline
 on:
   push:
     branches: [ "main" ]
+  workflow_dispatch:
 
 jobs:
-  build-scan-deploy:
+  build-and-scan:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Code
         uses: actions/checkout@v4
 
       - name: Trivy IaC Security Scan (Terraform & Dockerfile)
-        uses: aquasecurity/trivy-action@master
+        uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1
         with:
           scan-type: 'config'
           scan-ref: '.'
@@ -28,7 +29,7 @@ jobs:
         run: docker build -t ${{ secrets.DOCKER_USERNAME }}/devsecops-api:latest ./app
 
       - name: Trivy Container Vulnerability Scan
-        uses: aquasecurity/trivy-action@master
+        uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1
         with:
           image-ref: '${{ secrets.DOCKER_USERNAME }}/devsecops-api:latest'
           format: 'table'
@@ -39,15 +40,27 @@ jobs:
       - name: Push Image to Docker Hub
         run: docker push ${{ secrets.DOCKER_USERNAME }}/devsecops-api:latest
 
+  deploy:
+    if: github.event_name == 'workflow_dispatch'
+    needs: build-and-scan
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
       - name: Setup Terraform
         uses: hashicorp/setup-terraform@v3
 
-      - name: Deploy AWS Infrastructure
+      - name: Create S3 State Bucket & Deploy
         working-directory: ./terraform
         env:
           AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           TF_VAR_docker_image: ${{ secrets.DOCKER_USERNAME }}/devsecops-api:latest
+          TF_VAR_my_ip_cidr: ${{ secrets.MY_IP_CIDR }}
         run: |
-          terraform init
+          ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
+          BUCKET="tfstate-devsecops-${ACCOUNT_ID}-us-east-1"
+          aws s3api head-bucket --bucket "$BUCKET" 2>/dev/null || aws s3 mb "s3://$BUCKET" --region us-east-1
+          terraform init -backend-config="bucket=$BUCKET" -backend-config="key=devsecops/terraform.tfstate" -backend-config="region=us-east-1"
           terraform apply -auto-approve
